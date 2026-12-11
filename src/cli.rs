@@ -119,9 +119,13 @@ enum LedgerCommand {
     Summary {
         #[arg(long)]
         key: Option<String>,
+        #[arg(long, conflicts_with = "key")]
+        tenant: Option<String>,
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
     },
+    /// Export a bounded page of attempt accounting and historical prices
+    Usage(Page),
     /// List dispatched or uncertain liabilities
     Unresolved(Page),
     /// Resolve a liability with an explicitly reviewed total charge
@@ -323,24 +327,25 @@ fn local(path: &std::path::Path, command: LocalCommand) -> ExitCode {
         Ok(runtime) => runtime,
         Err(_) => return local_error(&"Cannot initialize the ledger runtime."),
     };
-    let result =
-        runtime.block_on(async {
-            let gateway = config.gateway.ok_or(ledger::Error::MissingConfig)?;
-            let settings = config.ledger.ok_or(ledger::Error::MissingConfig)?;
-            let database = match &command {
-                LocalCommand::Keys(KeysCommand::List(_))
-                | LocalCommand::Ledger(
-                    LedgerCommand::Summary { .. } | LedgerCommand::Unresolved(_),
-                ) => ledger::Ledger::open_read(settings).await?,
-                _ => ledger::Ledger::open(settings).await?,
-            };
-            let deadline = Instant::now() + database.config.operation_timeout();
-            let result = database
-                .bounded(deadline, execute_local(&database, &gateway, command))
-                .await;
-            database.close().await;
-            result
-        });
+    let result = runtime.block_on(async {
+        let gateway = config.gateway.ok_or(ledger::Error::MissingConfig)?;
+        let settings = config.ledger.ok_or(ledger::Error::MissingConfig)?;
+        let database = match &command {
+            LocalCommand::Keys(KeysCommand::List(_))
+            | LocalCommand::Ledger(
+                LedgerCommand::Summary { .. }
+                | LedgerCommand::Usage(_)
+                | LedgerCommand::Unresolved(_),
+            ) => ledger::Ledger::open_read(settings).await?,
+            _ => ledger::Ledger::open(settings).await?,
+        };
+        let deadline = Instant::now() + database.config.operation_timeout();
+        let result = database
+            .bounded(deadline, execute_local(&database, &gateway, command))
+            .await;
+        database.close().await;
+        result
+    });
     match result {
         Ok(response) => {
             let mut stdout = io::stdout().lock();
@@ -382,7 +387,24 @@ async fn execute_local(
             &database.list_keys(&page.after, page.limit).await?,
             page.output,
         )?,
-        LocalCommand::Ledger(LedgerCommand::Summary { key, output }) => render_local(
+        LocalCommand::Ledger(LedgerCommand::Usage(page)) => {
+            render_local(&database.usage(&page.after, page.limit).await?, page.output)?
+        }
+        LocalCommand::Ledger(LedgerCommand::Summary {
+            tenant: Some(tenant),
+            output,
+            ..
+        }) => render_local(
+            &database
+                .tenant_summary(&tenant, ledger::unix_time())
+                .await?,
+            output,
+        )?,
+        LocalCommand::Ledger(LedgerCommand::Summary {
+            key,
+            output,
+            tenant: None,
+        }) => render_local(
             &database
                 .summary(key.as_deref(), ledger::unix_time())
                 .await?,
