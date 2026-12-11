@@ -8,6 +8,7 @@ use crate::{
     breaker::{Admission, Breaker, Outcome},
     chat::ChatRequest,
     config::{AliasConfig, GatewayConfig, Limits, RoutingPolicy, TargetConfig, TargetId, Timeouts},
+    destination::Mode,
     downstream::{self, Identity, Prepared},
     failure::{Failure, FailureKind as F},
     ledger::{self, Account, Ledger, Reservation},
@@ -18,6 +19,13 @@ use crate::{
     provider::{ProviderKind, StreamEvent, StreamReader, UsageEvidence},
     transport::{Destination, Transport, TransportError},
 };
+
+// Downstream commitment is too late to be the only retry boundary.
+fn may_redispatch(mode: Mode, failure: F, provider_completed: bool) -> bool {
+    !provider_completed
+        && !failure.stops_routing()
+        && (mode == Mode::Mock || failure == F::Transport)
+}
 
 struct Target {
     name: String,
@@ -285,7 +293,15 @@ impl Routing {
             .targets
             .iter()
             .map(Target::new)
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut credentials = std::collections::BTreeSet::new();
+        for target in &targets {
+            if let Some(secret) = target.destination.public_credential()
+                && !credentials.insert(secret)
+            {
+                return Err(TransportError::InvalidPublicCredential);
+            }
+        }
         Ok(Self {
             ledger,
             targets,
@@ -597,6 +613,11 @@ impl Routing {
                                 .finalize(UsageEvidence::Unknown, false, context.deadline)
                                 .await
                         };
+                        let allow = may_redispatch(
+                            target.destination.mode,
+                            error.kind,
+                            attempt.provider_ok,
+                        );
                         history = attempt.finish(Outcome::Failed(error));
                         if Instant::now() >= context.deadline {
                             return Err(F::Timeout);
@@ -604,7 +625,7 @@ impl Routing {
                         if finalization.is_err() {
                             return Err(F::Ledger);
                         }
-                        if error.kind.stops_routing() {
+                        if !allow {
                             return Err(error.kind);
                         }
                     }
@@ -672,6 +693,28 @@ impl Routing {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn real_targets_require_proven_connection_failure_before_redispatch() {
+        for mode in [Mode::LocalOllama, Mode::PublicHttps] {
+            assert!(may_redispatch(mode, F::Transport, false));
+            for failure in [
+                F::Interrupted,
+                F::Timeout,
+                F::Malformed,
+                F::Server,
+                F::Throttled,
+                F::Authentication,
+                F::NativeError,
+                F::Unsupported,
+                F::Capability,
+                F::Ledger,
+            ] {
+                assert!(!may_redispatch(mode, failure, false));
+            }
+        }
+        assert!(!may_redispatch(Mode::Mock, F::Malformed, true));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn ordered_decisions_respect_hint_deadline_and_attempt_identity() {

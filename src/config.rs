@@ -346,7 +346,9 @@ pub(crate) enum ConfigError {
         "Mock endpoint must be a distinct literal loopback HTTP socket at /v1/chat/completions."
     )]
     InvalidMockEndpoint,
-    #[error("Mock credential must use a valid environment variable name.")]
+    #[error(
+        "Credential references must be valid and public providers must have distinct variables."
+    )]
     InvalidCredentialReference,
     #[error("Configure between 1 and 64 valid model aliases and upstream model identifiers.")]
     InvalidModels,
@@ -611,7 +613,7 @@ impl GatewaySettings {
         if targets.iter().any(|public| {
             public.mode == Mode::PublicHttps
                 && targets.iter().any(|local| {
-                    local.mode == Mode::Mock && public.credential_env == local.credential_env
+                    public.name != local.name && public.credential_env == local.credential_env
                 })
         }) {
             return Err(ConfigError::InvalidCredentialReference);

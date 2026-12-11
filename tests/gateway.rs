@@ -2973,3 +2973,159 @@ async fn m4_scraping_an_open_breaker_preserves_generation_and_counts_recovery() 
     assert!(metrics.contains("waybrace_breaker_state{target=\"openai\"} 0"));
     assert_eq!(gateway.attempts().await.len(), 3);
 }
+
+#[tokio::test]
+async fn ambiguous_real_ollama_attempt_never_retries_or_advances() {
+    let primary = listener().await;
+    let address = primary.local_addr().unwrap();
+    let fallback = listener().await;
+    let other = fallback.local_addr().unwrap();
+    let gateway = Gateway::launch(fallback, None, |bind, key| {
+        format!(
+            r#"
+        version=1
+        listener="{bind}"
+        [gateway.targets.local]
+        kind="ollama"
+        mode="local_ollama"
+        endpoint="http://{address}/api/chat"
+        attempts=2
+        [gateway.targets.openai]
+        kind="openai"
+        endpoint="http://{other}/v1/chat/completions"
+        credential_env="WB_TEST_MOCK_TOKEN"
+        [gateway.models.a-chat]
+        routes=[{{target="local",model="one"}},{{target="openai",model="two"}}]
+        [gateway.keys.dev]
+        sha256="{}"
+        aliases=["a-chat"]
+        [ledger]
+        path="ledger.sqlite3"
+        instance_limit_micro=10000
+        key_limit_micro=10000
+        zero_cost_targets=["local","openai"]
+    "#,
+            digest(key)
+        )
+    })
+    .await;
+    for (index, scenario) in ["eof", "server", "malformed", "early_stream"]
+        .into_iter()
+        .enumerate()
+    {
+        let call = tokio::spawn(gateway.chat(chat_input(scenario == "early_stream")).send());
+        let (mut socket, _, _) = read_mock(&primary).await;
+        match scenario {
+            "eof" => drop(socket),
+            "server" => {
+                http_reply(
+                    &mut socket,
+                    "503 Service Unavailable",
+                    "application/json",
+                    b"{}",
+                )
+                .await
+            }
+            "early_stream" => {
+                http_reply(&mut socket, "200 OK", "application/x-ndjson", b"broken\n").await
+            }
+            _ => http_reply(&mut socket, "200 OK", "application/json", b"{").await,
+        }
+        let response = tokio::select! {
+            result=call=>result.unwrap().unwrap(),
+            _=primary.accept()=>panic!("repeated POST"),
+            _=gateway.mock.accept()=>panic!("unexpected fallback"),
+        };
+        assert!(response.status().is_server_error());
+        assert_eq!(response.headers()["x-should-retry"], "false");
+        let rows = gateway.attempts().await;
+        assert_eq!(rows.len(), index + 1);
+        assert!(
+            rows.iter()
+                .all(|r| r.state == "uncertain" && r.ordinal == 1)
+        );
+    }
+    // Refusal while establishing a new connection is provably before the POST.
+    drop(primary);
+    let call = tokio::spawn(gateway.chat(chat_input(false)).send());
+    let (mut socket, _) = gateway.upstream().await;
+    send_open(&mut socket).await;
+    assert_eq!(call.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(gateway.attempts().await.last().unwrap().target, "openai");
+}
+
+#[tokio::test]
+async fn settled_completion_too_large_for_normalized_envelope_is_never_replayed() {
+    let fixture = Routed::start(RoutedOptions {
+        extra: "[gateway.limits]\nresponse_bytes=1024\nframe_bytes=512",
+        ..Default::default()
+    })
+    .await;
+    let call = fixture.call(chat_input(false));
+    let (mut socket, _) = fixture.gateway.upstream().await;
+    let mut value = upstream_completion(Some(usage()));
+    value["choices"][0]["message"]["content"] = json!("x".repeat(1020 - value.to_string().len()));
+    let body = value.to_string();
+    assert!(body.len() <= 1024);
+    http_reply(&mut socket, "200 OK", "application/json", body.as_bytes()).await;
+    assert_error(
+        call.await.unwrap().unwrap(),
+        StatusCode::BAD_GATEWAY,
+        "upstream_response",
+    )
+    .await;
+    fixture.no_more().await;
+    let rows = fixture.gateway.attempts().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, "settled");
+}
+
+#[tokio::test]
+async fn commercial_credentials_cannot_be_shared_across_provider_domains() {
+    let dir = private_directory();
+    let path = dir.path().join("gateway.toml");
+    let config = include_str!("../waybrace.example.toml")
+        .replace(
+            "endpoint = \"http://127.0.0.1:18081/v1/chat/completions\"",
+            "mode='public_https'\nendpoint='https://api.openai.com/v1/chat/completions'",
+        )
+        .replace(
+            "endpoint = \"http://127.0.0.1:18081/v1/messages\"",
+            "mode='public_https'\nendpoint='https://api.anthropic.com/v1/messages'",
+        )
+        + "\n[deployment]\npublic_providers=true\n";
+    std::fs::write(
+        &path,
+        config.replace("WAYBRACE_ANTHROPIC_MOCK_TOKEN", "WAYBRACE_MOCK_TOKEN"),
+    )
+    .unwrap();
+    let output = executable()
+        .args(["check-config", "--config"])
+        .arg(&path)
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("distinct variables"));
+    std::fs::write(&path, config).unwrap();
+    let secret = token("synthetic_");
+    let output = timeout(
+        WAIT,
+        executable()
+            .kill_on_drop(true)
+            .args(["serve", "--config"])
+            .arg(&path)
+            .env("WAYBRACE_ANTHROPIC_MOCK_TOKEN", &secret)
+            .env("WAYBRACE_MOCK_TOKEN", &secret)
+            .env("WAYBRACE_OPERATIONS_TOKEN", ops_token())
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("Public provider credential"));
+    assert!(!message.contains(&secret));
+}
