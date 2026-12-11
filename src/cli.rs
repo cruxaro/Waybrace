@@ -23,6 +23,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Explain static primary and fallback order for an assumed authorized key ID
+    Simulate {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        alias: String,
+        #[arg(long)]
+        key: String,
+    },
+    /// Compare policy revisions and identify restart-only changes
+    DiffConfig {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        candidate: PathBuf,
+    },
     /// Validate a local configuration file
     CheckConfig {
         /// Path to the TOML configuration file
@@ -150,6 +166,13 @@ pub(crate) fn run() -> ExitCode {
         Err(error) => return handle_cli_error(error),
     };
     match command {
+        Command::Simulate { config, alias, key } => {
+            policy_command(&config, |cfg| crate::policy::simulate(cfg, &alias, &key))
+        }
+        Command::DiffConfig { config, candidate } => policy_command(&config, |cfg| {
+            let next = config::read(&candidate).map_err(|error| error.code())?;
+            crate::policy::diff(cfg, &next)
+        }),
         Command::CheckConfig { config, output } => check_config(&config, output),
         Command::Serve { config } => serve(&config),
         Command::Keys { config, operation } => local(&config, LocalCommand::Keys(operation)),
@@ -210,6 +233,19 @@ pub(crate) fn run() -> ExitCode {
                 Err(error) => local_error(&error),
             }
         }),
+    }
+}
+
+fn policy_command(
+    path: &std::path::Path,
+    action: impl FnOnce(&config::ValidatedConfig) -> Result<serde_json::Value, &'static str>,
+) -> ExitCode {
+    match config::read(path)
+        .map_err(|e| e.code())
+        .and_then(|cfg| action(&cfg))
+    {
+        Ok(value) => print_output(&value.to_string()),
+        Err(error) => local_error(&error),
     }
 }
 
