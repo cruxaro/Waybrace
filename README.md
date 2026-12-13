@@ -7,7 +7,7 @@ Routing. Resilience. Control.
 Waybrace is a self-hosted LLM gateway with explicit routing, streaming-safe
 failover, durable budget accounting, and deterministic reliability testing.
 
-## v0.1.0 release candidate
+## v0.1.0
 
 Waybrace supports OpenAI-compatible text chat, ordered retries and fallback,
 a durable SQLite budget ledger, and a read-only operational interface.
@@ -17,8 +17,9 @@ Commercial protocol behavior has been tested with mocks and local TLS
 fixtures. Live paid requests remain outside verification.
 [V1 specification](SPEC.md)
 
-Native candidate packaging covers Apple Silicon macOS and Linux x86-64
-with glibc 2.36 or later. The Debian container runs as an unprivileged user.
+The [private v0.1.0 release](https://github.com/cruxaro/Waybrace/releases/tag/v0.1.0)
+contains verified Apple Silicon macOS and Linux x86-64 packages. The Linux
+package requires glibc 2.36 or later. The Debian container runs as an unprivileged user.
 [Installation](docs/install.md) [Private release process](docs/release.md)
 
 ## Install from source

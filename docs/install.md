@@ -1,13 +1,17 @@
 # Install Waybrace v0.1.0
 
-Verify the SHA-256 checksum before extracting the archive. On Linux use
-`sha256sum -c ARCHIVE.sha256`. On macOS use `shasum -a 256 -c ARCHIVE.sha256`.
-The macOS archive targets Apple Silicon. The Linux archive targets x86-64
-with glibc 2.36 or later. Use the system CA roots for public HTTPS provider
-connections. Candidate archives are unsigned.
+Download a package and `SHA256SUMS` from the
+[private v0.1.0 release](https://github.com/cruxaro/Waybrace/releases/tag/v0.1.0).
+The archives are unsigned. Verify the matching SHA-256 entry before extraction.
+On Linux use `sha256sum` and select the x86-64 archive. Linux requires glibc 2.36
+or later. Use the system CA roots for public HTTPS provider connections.
 
 ```sh
-tar -xzf ARCHIVE
+archive=waybrace-v0.1.0-aarch64-apple-darwin.tar.gz
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c -
+work=$(mktemp -d)
+tar -xzf "$archive" -C "$work"
+cd "$work"
 ./waybrace --version
 ./waybrace check-config --config waybrace.example.toml
 ```
