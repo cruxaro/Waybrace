@@ -17,16 +17,18 @@ Commercial protocol behavior has been tested with mocks and local TLS
 fixtures. Live paid requests remain outside verification.
 [V1 specification](SPEC.md)
 
-The [private v0.1.0 release](https://github.com/cruxaro/Waybrace/releases/tag/v0.1.0)
+The [v0.1.0 release](https://github.com/cruxaro/Waybrace/releases/tag/v0.1.0)
 contains verified Apple Silicon macOS and Linux x86-64 packages. The Linux
 package requires glibc 2.36 or later. The Debian container runs as an unprivileged user.
 [Installation](docs/install.md) [Private release process](docs/release.md)
 
 ## Install from source
 
-From a local checkout with Rustup installed, install the executable.
+With Git and Rustup installed, clone the source and install the executable.
 
 ```sh
+git clone https://github.com/cruxaro/Waybrace.git
+cd Waybrace
 cargo install --locked --path .
 ```
 

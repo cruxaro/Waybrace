@@ -1,7 +1,7 @@
 # Install Waybrace v0.1.0
 
 Download a package and `SHA256SUMS` from the
-[private v0.1.0 release](https://github.com/cruxaro/Waybrace/releases/tag/v0.1.0).
+[v0.1.0 release](https://github.com/cruxaro/Waybrace/releases/tag/v0.1.0).
 The archives are unsigned. Verify the matching SHA-256 entry before extraction.
 On Linux use `sha256sum` and select the x86-64 archive. Linux requires glibc 2.36
 or later. Use the system CA roots for public HTTPS provider connections.
